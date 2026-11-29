@@ -1,8 +1,8 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/Assignment.Worker/Assignment.Worker.csproj" />
-    <Project Path="src/Notification.Service/Notification.Service.csproj" />
-    <Project Path="src/Support.API/Support.API.csproj" />
-    <Project Path="src/Support.Shared/Support.Shared.csproj" />
+    <Project Path="src/FileProcessing.API/FileProcessing.API.csproj" />
+    <Project Path="src/FileProcessing.Infrastructure/FileProcessing.Infrastructure.csproj" />
+    <Project Path="src/FileProcessing.Shared/FileProcessing.Shared.csproj" />
+    <Project Path="src/FileProcessing.Worker/FileProcessing.Worker.csproj" />
   </Folder>
 </Solution>
