@@ -33,8 +33,7 @@ public sealed class JobService(ApplicationDbContext db, IRabbitMqPublisher publi
 
         try
         {
-            await publisher.PublishAsync(new ProcessingJobMessage(
-                job.Id, file.Id, job.ProcessingType, file.FilePath, file.OriginalFileName), cancellationToken);
+            await publisher.PublishAsync(new ProcessingJobMessage(job.Id), cancellationToken);
         }
         catch (Exception exception)
         {
@@ -54,12 +53,17 @@ public sealed class JobService(ApplicationDbContext db, IRabbitMqPublisher publi
         return job is null ? null : ToResponse(job);
     }
 
-    public async Task<IReadOnlyList<JobResponse>> ListAsync(int page, int pageSize, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<JobResponse>> ListAsync(int page, int pageSize, JobStatus? status,
+        CancellationToken cancellationToken)
     {
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var jobs = await db.ProcessingJobs.AsNoTracking()
+        var query = db.ProcessingJobs.AsNoTracking();
+        if (status.HasValue)
+            query = query.Where(x => x.Status == status.Value);
+
+        var jobs = await query
             .OrderByDescending(x => x.CreatedAt)
             .Skip(skip)
             .Take(pageSize)

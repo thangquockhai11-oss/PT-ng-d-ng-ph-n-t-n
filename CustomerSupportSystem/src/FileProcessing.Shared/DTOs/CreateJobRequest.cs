@@ -8,6 +8,6 @@ public sealed class CreateJobRequest
     public Guid FileId { get; init; }
 
     [Required]
-    [RegularExpression("^(Copy|Compress|Thumbnail)$")]
+    [RegularExpression("^Compress$")]
     public string ProcessingType { get; init; } = string.Empty;
 }

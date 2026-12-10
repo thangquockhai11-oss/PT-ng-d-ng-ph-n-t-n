@@ -1,47 +1,71 @@
-﻿# Asynchronous File Processing System
+# Asynchronous File Processing System
 
-Topic 05 implementation: a client uploads a file, the API stores metadata and publishes a job to RabbitMQ, and a separate worker processes the file and stores its result. SQL Server records files, job state, and result paths.
+This repository implements Topic 05: an asynchronous file processing system. A client uploads a file through the API, creates a processing job, and receives a job ID while a separate worker processes the file from RabbitMQ. SQL Server stores file metadata and job state; local storage keeps the uploaded and processed files.
 
-## Projects
+## Architecture
 
-- `FileProcessing.API`: upload, job creation/status/list, and result download endpoints.
-- `FileProcessing.Worker`: consumes jobs from RabbitMQ and runs file processing.
-- `FileProcessing.Shared`: entities, enums, and queue message contracts.
-- `FileProcessing.Infrastructure`: EF Core, SQL Server, RabbitMQ, local storage, and processors.
+```text
+Client -> FileProcessing.API -> SQL Server
+                    |              ^
+                    v              |
+                 RabbitMQ -> FileProcessing.Worker
+                                  |
+                                  v
+                         Shared file storage
+```
 
-## Requirements and configuration
+| Project | Responsibility |
+| --- | --- |
+| `FileProcessing.API` | Uploads files, creates and queries jobs, and downloads results. |
+| `FileProcessing.Worker` | Consumes RabbitMQ messages and processes files outside the API request. |
+| `FileProcessing.Shared` | Contains database models, enums, DTOs, and the queue message contract. |
+| `FileProcessing.Infrastructure` | Contains EF Core, SQL Server, RabbitMQ publishing, storage, and processing services. |
+
+The queue message contains only `JobId`. The worker loads the file path and processing type from SQL Server, so file paths are not trusted from queue payloads.
+
+## Technology and prerequisites
 
 - .NET 10 SDK
-- SQL Server (the default connection uses local `SQLEXPRESS`)
-- RabbitMQ on `localhost:5672` (the default credentials are `guest` / `guest`)
+- SQL Server (the default connection targets the `SQLEXPRESS` instance; configure the connection string for LocalDB or another instance)
+- Docker Desktop for RabbitMQ, or a reachable RabbitMQ server
+- RabbitMQ.Client 7.1.2 and EF Core 10.0.14
 
-Edit `CustomerSupportSystem/src/FileProcessing.API/appsettings.json` and `CustomerSupportSystem/src/FileProcessing.Worker/appsettings.json` to use the same SQL Server, RabbitMQ, and storage settings. The default database is `AsyncFileProcessingDb`, the queue is `file-processing`, and local files are stored under `CustomerSupportSystem/storage/{uploads,results}`. The worker and API resolve the storage directory from their application output path, so both use the same location.
+The default SQL connection targets `localhost\SQLEXPRESS` and creates/uses the `AsyncFileProcessingDb` database. Set the same `ConnectionStrings:DefaultConnection` in the API and Worker settings if your SQL Server instance differs.
 
-For a local RabbitMQ instance with the management UI, run:
+The API and Worker must use the same RabbitMQ settings and the same `Storage:RootPath`. The checked-in local configuration points storage at `CustomerSupportSystem/storage`, with `uploads` and `results` subdirectories. Set `Storage:RootPath` to a shared mounted directory when running the applications in separate containers or machines.
+
+## Database setup
+
+1. Install/start SQL Server and update both connection strings if needed.
+2. From the repository root, apply the included initial migration:
+
+   ```powershell
+   dotnet ef database update --project CustomerSupportSystem/src/FileProcessing.Infrastructure --startup-project CustomerSupportSystem/src/FileProcessing.API
+   ```
+
+The schema has `Files` and `ProcessingJobs` tables with a one-to-many relationship. Processing type and status are stored as strings. A file row cannot be deleted while jobs reference it. The migration is included in the repository; the API does not automatically update the database on startup.
+
+## Start RabbitMQ
+
+Run a local RabbitMQ server with the management dashboard:
 
 ```powershell
-docker run -d --name async-file-processing-rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:management
+docker run -d --name async-file-processing-rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3-management
 ```
 
-## Database
+The local defaults are `guest` / `guest`, AMQP port `5672`, and dashboard port `15672`. The management UI is at `http://localhost:15672`. For a non-local deployment, use credentials from environment variables or a secret store rather than the development defaults.
 
-Create/apply the schema from the repository root:
+The API declares the durable `file-processing` queue and publishes persistent JSON messages with publisher confirms. The Worker creates these durable queues:
 
-```powershell
-dotnet ef database update --project CustomerSupportSystem/src/FileProcessing.Infrastructure --startup-project CustomerSupportSystem/src/FileProcessing.API
-```
+- `file-processing`: work queue
+- `file-processing.retry`: messages waiting for retry (5 second TTL)
+- `file-processing.dead-letter`: messages that exhausted retries or could not be decoded
 
-To recreate the initial migration after changing the entities:
+Infrastructure failures receive up to three delivery attempts. If publishing a retry fails because RabbitMQ is unavailable, the Worker does not acknowledge the original delivery; RabbitMQ can redeliver it after the connection recovers. Adjust `MaxAttempts`, `RetryDelayMilliseconds`, `PrefetchCount`, and queue names in `FileProcessing.Worker/appsettings.json` as needed.
 
-```powershell
-dotnet ef migrations add InitialFileProcessing --project CustomerSupportSystem/src/FileProcessing.Infrastructure --startup-project CustomerSupportSystem/src/FileProcessing.API --output-dir Data/Migrations
-```
+## Run the applications
 
-The schema contains `Files` and `ProcessingJobs`; each file can have multiple jobs. Deleting a file row is restricted while jobs refer to it. Job status and processing type are stored as strings.
-
-## Run
-
-Run these commands from the repository root, in separate terminals:
+Run the API and Worker in separate terminals from the repository root:
 
 ```powershell
 dotnet run --project CustomerSupportSystem/src/FileProcessing.API
@@ -51,26 +75,51 @@ dotnet run --project CustomerSupportSystem/src/FileProcessing.API
 dotnet run --project CustomerSupportSystem/src/FileProcessing.Worker
 ```
 
-Swagger is available at `http://localhost:5080/swagger` in Development.
+In Development, Swagger is available at `http://localhost:5080/swagger`. The Worker logs its RabbitMQ connection, job results, and retry/dead-letter decisions.
 
-## API workflow
+## API
 
-1. `POST /files` with `multipart/form-data` field `file`. Maximum size is 50 MiB. The response includes the file ID.
-2. `POST /jobs` with JSON such as `{"fileId":"<guid>","processingType":"Compress"}`. Supported types are `Copy`, `Compress`, and `Thumbnail`.
-3. `GET /jobs/{jobId}` or `GET /jobs?page=1&pageSize=20` to check status.
-4. `GET /files/{jobId}/result` to download a completed result. In this assignment endpoint, the route ID is a job ID.
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/files` | Upload `multipart/form-data` using field `file`. Maximum size: 50 MiB. |
+| `GET` | `/files/{fileId}` | Read uploaded file metadata. |
+| `POST` | `/jobs` | Create a job with JSON such as `{"fileId":"<guid>","processingType":"Compress"}`. Returns `202 Accepted` after RabbitMQ confirms publication. |
+| `GET` | `/jobs/{jobId}` | Read job status and processing details. |
+| `GET` | `/jobs?status=Pending&page=1&pageSize=20` | List jobs, optionally filtered by `Pending`, `Processing`, `Completed`, or `Failed`. |
+| `GET` | `/files/{fileId}/result` | Download the latest completed result for a file. |
+| `GET` | `/files/{fileId}/result?jobId={jobId}` | Download a specific job's result for that file. |
 
-Jobs move through `Pending` → `Processing` → `Completed` or `Failed`. Copy preserves the file, Compress creates a ZIP, and Thumbnail makes a maximum 300×300 JPEG using ImageSharp. Thumbnail rejects unsupported or invalid image files and records a clear failure on the job.
+The MVP supports the `Compress` processing type. It creates a real ZIP archive and includes the uploaded file under its original filename.
 
-RabbitMQ uses a durable queue and persistent JSON messages. The worker uses manual acknowledgements and prefetch 1. Processing results and state changes are saved before a message is acknowledged; completed or failed jobs are skipped when duplicate messages arrive. If RabbitMQ is unavailable at API job creation, the job is marked Failed and the API returns 503. The worker retries its RabbitMQ connection every five seconds.
+The upload returns `413 Payload Too Large` when the file exceeds 50 MiB. Creating a job for a missing file returns `404`; unsupported processing types return `400`. Result downloads return `409` while the selected job has no completed result and `404` if the file, job, or result file cannot be found.
 
-Thumbnail processing uses ImageSharp 3.2.1. Its Debug build works without a key; for a Release build, configure a valid SixLabors license key or license file as required by the package.
+## Database model
+
+`Files` stores the original and GUID-based stored names, relative storage path, content type, byte size, and upload time. `ProcessingJobs` stores the parent file ID, processing type, status, timestamps, result path, and any failure message. A file can have multiple processing jobs.
+
+The normal job state flow is `Pending` → `Processing` → `Completed` or `Failed`. Duplicate queue deliveries for a completed or failed job are acknowledged without processing it again.
+
+## End-to-end demo checklist
+
+1. Start SQL Server, RabbitMQ, the API, and the Worker.
+2. In Swagger, upload `test.txt` using `POST /files`; save the returned `id` as `fileId`.
+3. Create a job using `POST /jobs` with `processingType: "Compress"`; save `jobId` from the `202 Accepted` response.
+4. Query `GET /jobs/{jobId}` until the status is `Completed`.
+5. Confirm that a ZIP file exists under `CustomerSupportSystem/storage/results/{jobId}/` and contains the uploaded file.
+6. Download it using `GET /files/{fileId}/result?jobId={jobId}`. If the file has only one completed job, the `jobId` query parameter can be omitted.
+7. For evidence in a project report, capture Swagger responses, the completed job record, the RabbitMQ queues, and the downloaded ZIP contents after running the demo locally.
+
+For an upload failure case, try a file larger than 50 MiB. For job validation, try an unknown file ID or unsupported processing type. To inspect a job that did not finish, use `GET /jobs/{jobId}` and review its `errorMessage`.
+
+## Reliability scope
+
+Jobs are saved before publishing. If RabbitMQ publication fails, the API marks the job `Failed` and returns `503 Service Unavailable`; it does not report an unqueued job as accepted. An outbox is not implemented, so there is no automatic recovery if the process stops between the database save and publishing. The retry queue and dead-letter queue cover bounded Worker-side infrastructure failures.
 
 ## Troubleshooting
 
-- `503` from `POST /jobs`: start RabbitMQ and verify its host, port, credentials, and queue settings.
-- Database connection errors: install/start SQL Server and update both connection strings.
-- `Cannot generate SSPI context`: grant the Windows account running the API/Worker access to SQL Server, or configure SQL authentication in both connection strings.
-- A job remains Pending: confirm that the worker is running and connected to the same RabbitMQ queue and database.
-- Result `409`: the job is still running or failed; inspect `GET /jobs/{jobId}` for its current status/error.
-- Result `404`: no such job or the result file is missing from the shared storage directory.
+- `503` from `POST /jobs`: check that RabbitMQ is running and API/Worker queue settings match.
+- Database connection errors: start SQL Server and verify both connection strings.
+- A job stays `Pending`: confirm the Worker is running against the same SQL Server, RabbitMQ host, and queue.
+- A job stays `Processing` after repeated database failures: inspect the dead-letter queue and Worker logs.
+- `409` from the result endpoint: inspect the job status and error through `GET /jobs/{jobId}`.
+- Missing result file: verify both applications use the same storage root and that the file exists under `storage/results`.

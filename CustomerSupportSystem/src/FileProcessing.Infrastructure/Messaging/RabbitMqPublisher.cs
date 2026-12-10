@@ -19,7 +19,10 @@ public sealed class RabbitMqPublisher(IConfiguration configuration) : IRabbitMqP
             Password = settings["Password"] ?? "guest"
         };
         await using var connection = await factory.CreateConnectionAsync(cancellationToken);
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
+        var channelOptions = new CreateChannelOptions(
+            publisherConfirmationsEnabled: true,
+            publisherConfirmationTrackingEnabled: true);
+        await using var channel = await connection.CreateChannelAsync(channelOptions, cancellationToken);
         var queue = settings["QueueName"] ?? "file-processing";
         await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
             arguments: null, cancellationToken: cancellationToken);

@@ -2,6 +2,7 @@ using FileProcessing.API.Services;
 using FileProcessing.Infrastructure.Data;
 using FileProcessing.Infrastructure.Storage;
 using FileProcessing.Shared.Enums;
+using FileProcessing.Shared.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,12 +19,14 @@ public sealed class FilesController(FileService files, ApplicationDbContext db, 
     [RequestSizeLimit(MaxUploadBytes + 1024 * 1024)]
     [ProducesResponseType(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
     public async Task<IActionResult> Upload(IFormFile? file, CancellationToken cancellationToken)
     {
         if (file is null || file.Length == 0)
             return BadRequest(new ProblemDetails { Title = "A non-empty file is required." });
         if (file.Length > MaxUploadBytes)
-            return BadRequest(new ProblemDetails { Title = "The maximum upload size is 50 MiB." });
+            return StatusCode(StatusCodes.Status413PayloadTooLarge,
+                new ProblemDetails { Title = "The maximum upload size is 50 MiB." });
 
         var response = await files.UploadAsync(file, cancellationToken);
         return CreatedAtAction(nameof(GetFile), new { id = response.Id }, response);
@@ -42,20 +45,44 @@ public sealed class FilesController(FileService files, ApplicationDbContext db, 
                 file.Id, file.OriginalFileName, file.ContentType, file.FileSize, file.UploadedAt));
     }
 
-    // The id in this endpoint is a ProcessingJob ID, as specified by the assignment.
     [HttpGet("{id:guid}/result")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> DownloadResult(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> DownloadResult(Guid id, [FromQuery] Guid? jobId,
+        CancellationToken cancellationToken)
     {
-        var job = await db.ProcessingJobs.AsNoTracking()
-            .Include(x => x.File)
-            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (job is null)
-            return NotFound(new ProblemDetails { Title = "Processing job not found." });
-        if (job.Status != JobStatus.Completed || string.IsNullOrWhiteSpace(job.ResultFilePath))
+        var file = await db.Files.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id && !x.IsDeleted, cancellationToken);
+        if (file is null)
+            return NotFound(new ProblemDetails { Title = "File not found." });
+
+        var jobsForFile = db.ProcessingJobs.AsNoTracking().Where(x => x.FileId == id);
+        ProcessingJob? job;
+        if (jobId.HasValue)
+        {
+            job = await jobsForFile.SingleOrDefaultAsync(x => x.Id == jobId.Value, cancellationToken);
+            if (job is null)
+                return NotFound(new ProblemDetails { Title = "Processing job not found for this file." });
+        }
+        else
+        {
+            job = await jobsForFile.Where(x => x.Status == JobStatus.Completed)
+                .OrderByDescending(x => x.CompletedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (job is null)
+            {
+                var hasJobs = await jobsForFile.AnyAsync(cancellationToken);
+                return hasJobs
+                    ? Conflict(new ProblemDetails { Title = "The processing result is not ready." })
+                    : NotFound(new ProblemDetails { Title = "No processing job exists for this file." });
+            }
+        }
+
+        if (job.Status != JobStatus.Completed)
             return Conflict(new ProblemDetails { Title = "The processing result is not ready." });
+        if (string.IsNullOrWhiteSpace(job.ResultFilePath))
+            return NotFound(new ProblemDetails { Title = "The result file is unavailable." });
 
         string path;
         try
@@ -69,18 +96,7 @@ public sealed class FilesController(FileService files, ApplicationDbContext db, 
         if (!System.IO.File.Exists(path))
             return NotFound(new ProblemDetails { Title = "The result file is unavailable." });
 
-        var downloadName = job.ProcessingType switch
-        {
-            ProcessingType.Compress => $"{Path.GetFileNameWithoutExtension(job.File.OriginalFileName)}.zip",
-            ProcessingType.Thumbnail => $"{Path.GetFileNameWithoutExtension(job.File.OriginalFileName)}_thumbnail.jpg",
-            _ => Path.GetFileName(job.File.OriginalFileName)
-        };
-        var contentType = job.ProcessingType switch
-        {
-            ProcessingType.Compress => "application/zip",
-            ProcessingType.Thumbnail => "image/jpeg",
-            _ => job.File.ContentType
-        };
-        return PhysicalFile(path, contentType, downloadName);
+        var downloadName = $"{Path.GetFileNameWithoutExtension(file.OriginalFileName)}.zip";
+        return PhysicalFile(path, "application/zip", downloadName);
     }
 }
