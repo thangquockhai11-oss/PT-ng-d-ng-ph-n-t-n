@@ -56,6 +56,11 @@ public sealed class JobsController(JobService jobs) : ControllerBase
         return Ok(await jobs.ListAsync(page, pageSize, parsedStatus, cancellationToken));
     }
 
+    [HttpGet("summary")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Summary(CancellationToken cancellationToken) =>
+        Ok(await jobs.GetSummaryAsync(cancellationToken));
+
     [HttpGet("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

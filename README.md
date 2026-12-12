@@ -77,6 +77,8 @@ dotnet run --project CustomerSupportSystem/src/FileProcessing.Worker
 
 In Development, Swagger is available at `http://localhost:5080/swagger`. The Worker logs its RabbitMQ connection, job results, and retry/dead-letter decisions.
 
+The browser client is served by the API at `http://localhost:5080/`. It provides upload validation (50 MiB maximum), Compress job creation, live status polling, filtered job history, and ZIP downloads. Start the API and Worker as above, open the client in a browser, upload a file, then create its job. The dashboard summary is available from `GET /jobs/summary` and reports counts across all jobs.
+
 ## API
 
 | Method | Endpoint | Description |
@@ -86,6 +88,7 @@ In Development, Swagger is available at `http://localhost:5080/swagger`. The Wor
 | `POST` | `/jobs` | Create a job with JSON such as `{"fileId":"<guid>","processingType":"Compress"}`. Returns `202 Accepted` after RabbitMQ confirms publication. |
 | `GET` | `/jobs/{jobId}` | Read job status and processing details. |
 | `GET` | `/jobs?status=Pending&page=1&pageSize=20` | List jobs, optionally filtered by `Pending`, `Processing`, `Completed`, or `Failed`. |
+| `GET` | `/jobs/summary` | Return total and per-status job counts for the dashboard. |
 | `GET` | `/files/{fileId}/result` | Download the latest completed result for a file. |
 | `GET` | `/files/{fileId}/result?jobId={jobId}` | Download a specific job's result for that file. |
 
@@ -102,11 +105,10 @@ The normal job state flow is `Pending` → `Processing` → `Completed` or `Fail
 ## End-to-end demo checklist
 
 1. Start SQL Server, RabbitMQ, the API, and the Worker.
-2. In Swagger, upload `test.txt` using `POST /files`; save the returned `id` as `fileId`.
-3. Create a job using `POST /jobs` with `processingType: "Compress"`; save `jobId` from the `202 Accepted` response.
-4. Query `GET /jobs/{jobId}` until the status is `Completed`.
-5. Confirm that a ZIP file exists under `CustomerSupportSystem/storage/results/{jobId}/` and contains the uploaded file.
-6. Download it using `GET /files/{fileId}/result?jobId={jobId}`. If the file has only one completed job, the `jobId` query parameter can be omitted.
+2. Open the web client at `http://localhost:5080/`, upload `test.txt`, and create a Compress job.
+3. Let the client poll `GET /jobs/{jobId}` until the status is `Completed`.
+4. Download the ZIP from the client and confirm that it contains the uploaded file. The archive is also stored under `CustomerSupportSystem/storage/results/{jobId}/`.
+5. Alternatively, use Swagger to upload `test.txt` using `POST /files`, create a job with `POST /jobs`, and download through `GET /files/{fileId}/result?jobId={jobId}`.
 7. For evidence in a project report, capture Swagger responses, the completed job record, the RabbitMQ queues, and the downloaded ZIP contents after running the demo locally.
 
 For an upload failure case, try a file larger than 50 MiB. For job validation, try an unknown file ID or unsupported processing type. To inspect a job that did not finish, use `GET /jobs/{jobId}` and review its `errorMessage`.

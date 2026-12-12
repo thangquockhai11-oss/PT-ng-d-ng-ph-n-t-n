@@ -49,7 +49,8 @@ public sealed class JobService(ApplicationDbContext db, IRabbitMqPublisher publi
 
     public async Task<JobResponse?> GetAsync(Guid id, CancellationToken cancellationToken)
     {
-        var job = await db.ProcessingJobs.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var job = await db.ProcessingJobs.AsNoTracking().Include(x => x.File)
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
         return job is null ? null : ToResponse(job);
     }
 
@@ -59,7 +60,7 @@ public sealed class JobService(ApplicationDbContext db, IRabbitMqPublisher publi
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
         var skip = (int)Math.Min((long)(page - 1) * pageSize, int.MaxValue);
-        var query = db.ProcessingJobs.AsNoTracking();
+        IQueryable<ProcessingJob> query = db.ProcessingJobs.AsNoTracking().Include(x => x.File);
         if (status.HasValue)
             query = query.Where(x => x.Status == status.Value);
 
@@ -71,8 +72,25 @@ public sealed class JobService(ApplicationDbContext db, IRabbitMqPublisher publi
         return jobs.Select(ToResponse).ToArray();
     }
 
+    public async Task<JobSummaryResponse> GetSummaryAsync(CancellationToken cancellationToken)
+    {
+        var counts = await db.ProcessingJobs.AsNoTracking()
+            .GroupBy(x => x.Status)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(group => group.Status, group => group.Count, cancellationToken);
+
+        int Count(JobStatus status) => counts.GetValueOrDefault(status);
+
+        return new JobSummaryResponse(
+            counts.Values.Sum(),
+            Count(JobStatus.Pending),
+            Count(JobStatus.Processing),
+            Count(JobStatus.Completed),
+            Count(JobStatus.Failed));
+    }
+
     public static JobResponse ToResponse(ProcessingJob job) => new(
-        job.Id, job.FileId, job.ProcessingType, job.Status, job.CreatedAt, job.StartedAt,
+        job.Id, job.FileId, job.File.OriginalFileName, job.ProcessingType, job.Status, job.CreatedAt, job.StartedAt,
         job.CompletedAt, job.ResultFilePath, job.ErrorMessage);
 
     public static bool TryParseProcessingType(string value, out ProcessingType processingType)

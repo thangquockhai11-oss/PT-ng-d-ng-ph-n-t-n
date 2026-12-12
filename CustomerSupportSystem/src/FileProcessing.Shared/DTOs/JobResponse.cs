@@ -5,6 +5,7 @@ namespace FileProcessing.Shared.DTOs;
 public sealed record JobResponse(
     Guid Id,
     Guid FileId,
+    string OriginalFileName,
     ProcessingType ProcessingType,
     JobStatus Status,
     DateTime CreatedAt,
