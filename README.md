@@ -30,7 +30,7 @@ The queue message contains only `JobId`. The worker loads the file path and proc
 - Docker Desktop for RabbitMQ, or a reachable RabbitMQ server
 - RabbitMQ.Client 7.1.2 and EF Core 10.0.14
 
-The default SQL connection targets `localhost\SQLEXPRESS` and creates/uses the `AsyncFileProcessingDb` database. Set the same `ConnectionStrings:DefaultConnection` in the API and Worker settings if your SQL Server instance differs.
+The default SQL connection targets `(local)\SQLEXPRESS` and creates/uses the `AsyncFileProcessingDb` database. Set the same `ConnectionStrings:DefaultConnection` in the API and Worker settings if your SQL Server instance differs.
 
 The API and Worker must use the same RabbitMQ settings and the same `Storage:RootPath`. The checked-in local configuration points storage at `CustomerSupportSystem/storage`, with `uploads` and `results` subdirectories. Set `Storage:RootPath` to a shared mounted directory when running the applications in separate containers or machines.
 
@@ -110,7 +110,7 @@ If that RabbitMQ container already exists, start it with `docker start async-fil
 ```powershell
 $env:ASPNETCORE_ENVIRONMENT = 'Production'
 $env:ASPNETCORE_URLS = 'http://localhost:5080'
-$env:ConnectionStrings__DefaultConnection = 'Server=localhost\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
+$env:ConnectionStrings__DefaultConnection = 'Server=(local)\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
 $env:RabbitMQ__HostName = 'localhost'
 $env:RabbitMQ__Port = '5672'
 $env:RabbitMQ__UserName = 'guest'
@@ -123,7 +123,7 @@ dotnet .\CustomerSupportSystem\publish\api\FileProcessing.API.dll
 In a second terminal, set the same database, RabbitMQ, and storage variables, then start the Worker:
 
 ```powershell
-$env:ConnectionStrings__DefaultConnection = 'Server=localhost\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
+$env:ConnectionStrings__DefaultConnection = 'Server=(local)\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
 $env:RabbitMQ__HostName = 'localhost'
 $env:RabbitMQ__Port = '5672'
 $env:RabbitMQ__UserName = 'guest'
