@@ -79,6 +79,91 @@ In Development, Swagger is available at `http://localhost:5080/swagger`. The Wor
 
 The browser client is served by the API at `http://localhost:5080/`. It provides upload validation (50 MiB maximum), Compress job creation, live status polling, filtered job history, and ZIP downloads. Start the API and Worker as above, open the client in a browser, upload a file, then create its job. The dashboard summary is available from `GET /jobs/summary` and reports counts across all jobs.
 
+## Release build and local deployment
+
+Run these commands from the repository root. Release builds and publishes the API and Worker into separate folders:
+
+```powershell
+dotnet restore .\CustomerSupportSystem\CustomerSupportSystem.slnx
+dotnet build .\CustomerSupportSystem\CustomerSupportSystem.slnx -c Release --no-restore
+dotnet test .\CustomerSupportSystem\CustomerSupportSystem.slnx -c Release --no-build
+dotnet publish .\CustomerSupportSystem\src\FileProcessing.API\FileProcessing.API.csproj -c Release -o .\CustomerSupportSystem\publish\api
+dotnet publish .\CustomerSupportSystem\src\FileProcessing.Worker\FileProcessing.Worker.csproj -c Release -o .\CustomerSupportSystem\publish\worker
+Test-Path .\CustomerSupportSystem\publish\api\FileProcessing.API.dll
+Test-Path .\CustomerSupportSystem\publish\worker\FileProcessing.Worker.dll
+```
+
+The current solution has no automated test project, so `dotnet test` does not exercise application behavior. Use the manual checks below until automated API/Worker tests are added. Publish is framework-dependent; install the .NET 10 runtime on the deployment machine.
+
+Before starting either application, start SQL Server and RabbitMQ, apply the migration from the repository root, and create a shared storage directory:
+
+```powershell
+dotnet ef database update --project .\CustomerSupportSystem\src\FileProcessing.Infrastructure --startup-project .\CustomerSupportSystem\src\FileProcessing.API
+New-Item -ItemType Directory -Force C:\AsyncFileStorage\uploads, C:\AsyncFileStorage\results
+docker run -d --name async-file-processing-rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3-management
+```
+
+If `dotnet ef` is not installed, install the EF Core 10 command-line tool first with `dotnet tool install --global dotnet-ef --version 10.0.14`.
+
+If that RabbitMQ container already exists, start it with `docker start async-file-processing-rabbitmq`. Keep the same database, RabbitMQ queue, and absolute `Storage:RootPath` in both processes. The following settings are local demo values; supply deployment credentials through environment variables or a secret store. In the API terminal:
+
+```powershell
+$env:ASPNETCORE_ENVIRONMENT = 'Production'
+$env:ASPNETCORE_URLS = 'http://localhost:5080'
+$env:ConnectionStrings__DefaultConnection = 'Server=localhost\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
+$env:RabbitMQ__HostName = 'localhost'
+$env:RabbitMQ__Port = '5672'
+$env:RabbitMQ__UserName = 'guest'
+$env:RabbitMQ__Password = 'guest'
+$env:RabbitMQ__QueueName = 'file-processing'
+$env:Storage__RootPath = 'C:\AsyncFileStorage'
+dotnet .\CustomerSupportSystem\publish\api\FileProcessing.API.dll
+```
+
+In a second terminal, set the same database, RabbitMQ, and storage variables, then start the Worker:
+
+```powershell
+$env:ConnectionStrings__DefaultConnection = 'Server=localhost\SQLEXPRESS;Database=AsyncFileProcessingDb;Trusted_Connection=True;Encrypt=False;TrustServerCertificate=True;'
+$env:RabbitMQ__HostName = 'localhost'
+$env:RabbitMQ__Port = '5672'
+$env:RabbitMQ__UserName = 'guest'
+$env:RabbitMQ__Password = 'guest'
+$env:RabbitMQ__QueueName = 'file-processing'
+$env:Storage__RootPath = 'C:\AsyncFileStorage'
+dotnet .\CustomerSupportSystem\publish\worker\FileProcessing.Worker.dll
+```
+
+Open `http://localhost:5080/` for the web client. Swagger is enabled only in Development and is not needed for the client. If the applications are deployed on separate machines or containers, mount the same storage volume at the configured absolute path on both hosts.
+
+## Final demo and acceptance checks
+
+Create `test.txt` with this content:
+
+```text
+ASYNC FILE PROCESSING SYSTEM
+Project: Topic 05
+This is a test file for asynchronous processing.
+Processing Type: Compress
+```
+
+1. Upload `test.txt` from the client or `POST /files` using multipart field `file`; record the returned file ID and confirm an original file appears under `C:\AsyncFileStorage\uploads`.
+2. Create a Compress job with `POST /jobs` and body `{"fileId":"<file-id>","processingType":"Compress"}`; record the returned job ID.
+3. Observe the `file-processing` queue and Worker logs. Query `GET /jobs/{jobId}` until the status is `Completed`.
+4. Download `GET /files/{fileId}/result?jobId={jobId}` and open the ZIP. It must contain `test.txt` with the original content.
+5. Exercise validation and failure responses: unknown file ID (`404`), unsupported processing type (`400`), upload over 50 MiB (`413`), download before completion (`409`), and stop RabbitMQ before creating a job (`503`, with the saved job marked `Failed`).
+6. For Worker failure handling, upload a file, create its job, then remove its stored source before the Worker consumes the message. The job should become `Failed`; the Worker should remain running. Review the retry and dead-letter queues for infrastructure failures.
+7. Delete a completed ZIP and confirm the download endpoint returns `404`. Republish the same JobId after completion from RabbitMQ Management and confirm the Worker acknowledges it without processing the terminal job again.
+
+Capture the client upload, job state transitions, RabbitMQ queue/consumer view, Worker logs, downloaded ZIP contents, and one failure response for the project defense. The system supports Compress only. It has no transactional outbox, so a process failure between saving a job and publishing its message requires operator recovery; the RabbitMQ retry queue handles bounded Worker infrastructure failures.
+
+### Defense notes
+
+- RabbitMQ decouples a fast HTTP response from longer file processing and buffers jobs while the Worker is unavailable.
+- The API validates and stores files and job state. A separate Worker consumes job IDs, loads trusted metadata from SQL Server, and stores results.
+- SQL Server keeps file metadata and job status; shared storage keeps source and result bytes.
+- Durable queue/messages and manual acknowledgment support redelivery. The Worker skips already terminal jobs and bounds infrastructure retries with retry/dead-letter queues.
+- A production outbox, authentication/authorization, distributed storage, and automated integration tests are outside this MVP.
+
 ## API
 
 | Method | Endpoint | Description |
@@ -109,7 +194,7 @@ The normal job state flow is `Pending` → `Processing` → `Completed` or `Fail
 3. Let the client poll `GET /jobs/{jobId}` until the status is `Completed`.
 4. Download the ZIP from the client and confirm that it contains the uploaded file. The archive is also stored under `CustomerSupportSystem/storage/results/{jobId}/`.
 5. Alternatively, use Swagger to upload `test.txt` using `POST /files`, create a job with `POST /jobs`, and download through `GET /files/{fileId}/result?jobId={jobId}`.
-7. For evidence in a project report, capture Swagger responses, the completed job record, the RabbitMQ queues, and the downloaded ZIP contents after running the demo locally.
+6. For evidence in a project report, capture API responses, the completed job record, the RabbitMQ queues, and the downloaded ZIP contents after running the demo locally.
 
 For an upload failure case, try a file larger than 50 MiB. For job validation, try an unknown file ID or unsupported processing type. To inspect a job that did not finish, use `GET /jobs/{jobId}` and review its `errorMessage`.
 

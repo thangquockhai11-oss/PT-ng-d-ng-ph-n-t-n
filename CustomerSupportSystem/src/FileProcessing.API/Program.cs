@@ -2,7 +2,11 @@ using System.Text.Json.Serialization;
 using FileProcessing.API.Services;
 using FileProcessing.Infrastructure;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory
+});
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();

@@ -1,0 +1,17 @@
+# .NET build and publish output
+**/bin/
+**/obj/
+**/publish/
+**/TestResults/
+
+# IDE state
+.vs/
+*.user
+*.suo
+
+# Local file data and environment secrets
+CustomerSupportSystem/storage/**
+!.gitkeep
+.env
+.env.*
+!.env.example
