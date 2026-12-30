@@ -1,4 +1,24 @@
-# Asynchronous File Processing System
+# FileFlow — Hệ thống xử lý tệp bất đồng bộ
+
+## Thông tin dự án
+
+| Mục | Thông tin |
+| --- | --- |
+| Tên dự án | FileFlow — Hệ thống xử lý tệp bất đồng bộ (Asynchronous File Processing System) |
+| Sinh viên thực hiện | Thang Quốc Khải |
+| Mã số sinh viên | 245200264 |
+| Lớp | CNTT K23A |
+| Đề tài | Số 5 — Hệ thống xử lý tệp bất đồng bộ |
+
+## Project information
+
+| Field | Details |
+| --- | --- |
+| Project name | FileFlow — Asynchronous File Processing System |
+| Student | Thang Quốc Khải |
+| Student ID | 245200264 |
+| Class | CNTT K23A |
+| Topic | No. 5 — Asynchronous File Processing System |
 
 This repository implements Topic 05: an asynchronous file processing system. A client uploads a file through the API, creates a processing job, and receives a job ID while a separate worker processes the file from RabbitMQ. SQL Server stores file metadata and job state; local storage keeps the uploaded and processed files.
 
